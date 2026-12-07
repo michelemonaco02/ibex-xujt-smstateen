@@ -1,0 +1,124 @@
+From 1e81fa638775b1cfca33a0a6a9e58ac9b3fa52ac Mon Sep 17 00:00:00 2001
+From: Michele Monaco <147602317+michelemonaco02@users.noreply.github.com>
+Date: Fri, 17 Jul 2026 16:39:46 +0200
+Subject: [PATCH] add compressed Xujt instruction, update the Smstateen
+ software tests
+
+---
+ .../xujt_m_mode_test/xujt_m_mode_test_asm.S      |  6 ++++--
+ .../xujt_u_allowed_test_asm.S                    |  6 ++++--
+ .../xujt_u_denied_test/xujt_u_denied_test_asm.S  |  8 +++++---
+ rtl/ibex_compressed_decoder.sv                   | 16 ++++++++++++----
+ 4 files changed, 25 insertions(+), 11 deletions(-)
+
+diff --git a/examples/sw/simple_system/xujt_m_mode_test/xujt_m_mode_test_asm.S b/examples/sw/simple_system/xujt_m_mode_test/xujt_m_mode_test_asm.S
+index d619552b..46075399 100644
+--- a/examples/sw/simple_system/xujt_m_mode_test/xujt_m_mode_test_asm.S
++++ b/examples/sw/simple_system/xujt_m_mode_test/xujt_m_mode_test_asm.S
+@@ -10,7 +10,8 @@
+ .equ CSR_UJT1,      0x801
+ 
+ .equ MSTATUS_MIE, 0x0008
+-.equ UJT1_ENCODING, 0x0010000b
++#.equ UJT1_ENCODING, 0x0010000b
++.equ CUJT1_ENCODING, 0x1006
+ 
+ .align 2
+ .global run_xujt_m_mode_test
+@@ -35,7 +36,8 @@ run_xujt_m_mode_test:
+   csrw CSR_UJT1, t0
+ 
+   # Execute UJT 1 in M-mode.
+-  .word UJT1_ENCODING
++  #.word UJT1_ENCODING
++  .hword CUJT1_ENCODING
+ 
+   # Falling through means that UJT failed.
+   li   a0, 1
+diff --git a/examples/sw/simple_system/xujt_u_allowed_test/xujt_u_allowed_test_asm.S b/examples/sw/simple_system/xujt_u_allowed_test/xujt_u_allowed_test_asm.S
+index 9d2ed595..f9c49dcf 100644
+--- a/examples/sw/simple_system/xujt_u_allowed_test/xujt_u_allowed_test_asm.S
++++ b/examples/sw/simple_system/xujt_u_allowed_test/xujt_u_allowed_test_asm.S
+@@ -16,7 +16,8 @@
+ .equ CAUSE_ILLEGAL_INSTRUCTION, 2
+ .equ CAUSE_ECALL_FROM_U,         8
+ 
+-.equ UJT1_ENCODING, 0x0010000b
++#.equ UJT1_ENCODING, 0x0010000b
++.equ CUJT1_ENCODING, 0x1006
+ 
+ .align 2
+ .global run_xujt_u_allowed_test
+@@ -83,7 +84,8 @@ return_to_machine:
+ 
+ user_entry:
+   # This UJT must reach allowed_target.
+-  .word UJT1_ENCODING
++  #.word UJT1_ENCODING
++  .hword CUJT1_ENCODING
+ 
+   # UJT was legal but did not jump.
+   li   a0, 1
+diff --git a/examples/sw/simple_system/xujt_u_denied_test/xujt_u_denied_test_asm.S b/examples/sw/simple_system/xujt_u_denied_test/xujt_u_denied_test_asm.S
+index 901218c0..16ed7bb3 100644
+--- a/examples/sw/simple_system/xujt_u_denied_test/xujt_u_denied_test_asm.S
++++ b/examples/sw/simple_system/xujt_u_denied_test/xujt_u_denied_test_asm.S
+@@ -16,7 +16,8 @@
+ .equ CAUSE_ILLEGAL_INSTRUCTION, 2
+ .equ CAUSE_ECALL_FROM_U,         8
+ 
+-.equ UJT1_ENCODING, 0x0010000b
++#.equ UJT1_ENCODING, 0x0010000b
++.equ CUJT1_ENCODING, 0x1006
+ 
+ .align 2
+ .global run_xujt_u_denied_test
+@@ -76,7 +77,7 @@ check_illegal_instruction:
+ 
+   # Check the faulting instruction encoding.
+   csrr t0, mtval
+-  li   t1, UJT1_ENCODING
++  li   t1, CUJT1_ENCODING
+   bne  t0, t1, wrong_mtval
+ 
+   # Resume from a safe U-mode label.
+@@ -104,7 +105,8 @@ return_to_machine:
+ user_entry:
+ user_ujt:
+   # This UJT must raise an exception.
+-  .word UJT1_ENCODING
++  #.word UJT1_ENCODING
++  .hword CUJT1_ENCODING
+ 
+   # No exception and no jump.
+   li   a0, 1
+diff --git a/rtl/ibex_compressed_decoder.sv b/rtl/ibex_compressed_decoder.sv
+index a886aa21..de5a5b6c 100644
+--- a/rtl/ibex_compressed_decoder.sv
++++ b/rtl/ibex_compressed_decoder.sv
+@@ -507,10 +507,18 @@ module ibex_compressed_decoder #(
+       2'b10: begin
+         unique case (instr_i[15:13])
+           3'b000: begin
+-            // c.slli -> slli rd, rd, shamt
+-            // (c.ssli hints are translated into a slli hint)
+-            instr_o = {7'b0, instr_i[6:2], instr_i[11:7], 3'b001, instr_i[11:7], {OPCODE_OP_IMM}};
+-            if (instr_i[12] == 1'b1)  illegal_instr_o = 1'b1; // reserved for custom extensions
++            if (instr_i[12] == 1'b0) begin
++              // c.slli -> slli rd, rd, shamt
++              // (c.slli hints are translated into a slli hint)
++              instr_o = {7'b0, instr_i[6:2], instr_i[11:7], 3'b001,
++                        instr_i[11:7], {OPCODE_OP_IMM}};
++            end else if (instr_i[11:4] == 8'b0) begin
++              // c.ujt index -> ujt index
++              instr_o = {10'b0, instr_i[3:2], 13'b0, 7'h0b};
++            end else begin
++              // Other custom encodings in this region are not implemented.
++              illegal_instr_o = 1'b1;
++            end
+           end
+ 
+           3'b010: begin
+-- 
+2.43.0
+

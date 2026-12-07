@@ -1,0 +1,784 @@
+From 7180ea30a4d3007f5941910d9a3472f2aa16c8f3 Mon Sep 17 00:00:00 2001
+From: Michele Monaco <147602317+michelemonaco02@users.noreply.github.com>
+Date: Thu, 16 Jul 2026 22:01:44 +0200
+Subject: [PATCH] rtl,sw: add minimal Smstateen control for Xujt
+
+---
+ .../simple_system/xujt_m_mode_test/Makefile   |  14 ++
+ .../xujt_m_mode_test/xujt_m_mode_test.c       |  32 +++++
+ .../xujt_m_mode_test/xujt_m_mode_test_asm.S   |  63 +++++++++
+ .../xujt_u_allowed_test/Makefile              |  14 ++
+ .../xujt_u_allowed_test/xujt_u_allowed_test.c |  35 +++++
+ .../xujt_u_allowed_test_asm.S                 |  98 ++++++++++++++
+ .../simple_system/xujt_u_denied_test/Makefile |  14 ++
+ .../xujt_u_denied_test/xujt_u_denied_test.c   |  41 ++++++
+ .../xujt_u_denied_test_asm.S                  | 124 ++++++++++++++++++
+ rtl/ibex_core.sv                              |   9 ++
+ rtl/ibex_cs_registers.sv                      |  67 +++++++++-
+ rtl/ibex_id_stage.sv                          |  23 +++-
+ rtl/ibex_pkg.sv                               |   8 +-
+ 13 files changed, 535 insertions(+), 7 deletions(-)
+ create mode 100644 examples/sw/simple_system/xujt_m_mode_test/Makefile
+ create mode 100644 examples/sw/simple_system/xujt_m_mode_test/xujt_m_mode_test.c
+ create mode 100644 examples/sw/simple_system/xujt_m_mode_test/xujt_m_mode_test_asm.S
+ create mode 100644 examples/sw/simple_system/xujt_u_allowed_test/Makefile
+ create mode 100644 examples/sw/simple_system/xujt_u_allowed_test/xujt_u_allowed_test.c
+ create mode 100644 examples/sw/simple_system/xujt_u_allowed_test/xujt_u_allowed_test_asm.S
+ create mode 100644 examples/sw/simple_system/xujt_u_denied_test/Makefile
+ create mode 100644 examples/sw/simple_system/xujt_u_denied_test/xujt_u_denied_test.c
+ create mode 100644 examples/sw/simple_system/xujt_u_denied_test/xujt_u_denied_test_asm.S
+
+diff --git a/examples/sw/simple_system/xujt_m_mode_test/Makefile b/examples/sw/simple_system/xujt_m_mode_test/Makefile
+new file mode 100644
+index 00000000..8640ab89
+--- /dev/null
++++ b/examples/sw/simple_system/xujt_m_mode_test/Makefile
+@@ -0,0 +1,14 @@
++# Copyright lowRISC contributors.
++# Licensed under the Apache License, Version 2.0, see LICENSE for details.
++# SPDX-License-Identifier: Apache-2.0
++#
++# Generate a baremetal application
++
++# Name of the program $(PROGRAM).c will be added as a source file
++PROGRAM = xujt_m_mode_test
++PROGRAM_DIR := $(shell dirname $(realpath $(lastword $(MAKEFILE_LIST))))
++# Any extra source files to include in the build. Use the upper case .S
++# extension for assembly files
++EXTRA_SRCS := xujt_m_mode_test_asm.S
++
++include ${PROGRAM_DIR}/../common/common.mk
+diff --git a/examples/sw/simple_system/xujt_m_mode_test/xujt_m_mode_test.c b/examples/sw/simple_system/xujt_m_mode_test/xujt_m_mode_test.c
+new file mode 100644
+index 00000000..a8549e49
+--- /dev/null
++++ b/examples/sw/simple_system/xujt_m_mode_test/xujt_m_mode_test.c
+@@ -0,0 +1,32 @@
++// Copyright lowRISC contributors.
++// Licensed under the Apache License, Version 2.0, see LICENSE for details.
++// SPDX-License-Identifier: Apache-2.0
++
++#include "simple_system_common.h"
++
++extern int run_xujt_m_mode_test(void);
++
++int main(void) {
++  int result = run_xujt_m_mode_test();
++
++  if (result == 0) {
++    puts("PASS: UJT works in M-mode with mstateen0.C = 0\n");
++    return 0;
++  }
++
++  puts("FAIL: M-mode UJT test failed\n");
++
++  switch (result) {
++    case 1:
++      puts("UJT did not reach the configured target\n");
++      break;
++    case 2:
++      puts("UJT unexpectedly generated a trap\n");
++      break;
++    default:
++      puts("unknown error\n");
++      break;
++  }
++
++  return result;
++}
+\ No newline at end of file
+diff --git a/examples/sw/simple_system/xujt_m_mode_test/xujt_m_mode_test_asm.S b/examples/sw/simple_system/xujt_m_mode_test/xujt_m_mode_test_asm.S
+new file mode 100644
+index 00000000..d619552b
+--- /dev/null
++++ b/examples/sw/simple_system/xujt_m_mode_test/xujt_m_mode_test_asm.S
+@@ -0,0 +1,63 @@
++// Copyright lowRISC contributors.
++// Licensed under the Apache License, Version 2.0, see LICENSE for details.
++// SPDX-License-Identifier: Apache-2.0
++
++.section .text
++.option push
++.option norvc
++
++.equ CSR_MSTATEEN0, 0x30c
++.equ CSR_UJT1,      0x801
++
++.equ MSTATUS_MIE, 0x0008
++.equ UJT1_ENCODING, 0x0010000b
++
++.align 2
++.global run_xujt_m_mode_test
++.type run_xujt_m_mode_test, @function
++
++run_xujt_m_mode_test:
++  # Install a handler for unexpected traps.
++  la   t0, trap_handler
++  csrw mtvec, t0
++
++  # Disable interrupts during the test.
++  csrw mie, zero
++  li   t0, MSTATUS_MIE
++  csrc mstatus, t0
++
++  # Clear mstateen0.C.
++  li   t0, 1
++  csrc CSR_MSTATEEN0, t0
++
++  # Configure the UJT target.
++  la   t0, ujt_target
++  csrw CSR_UJT1, t0
++
++  # Execute UJT 1 in M-mode.
++  .word UJT1_ENCODING
++
++  # Falling through means that UJT failed.
++  li   a0, 1
++  ret
++
++ujt_target:
++  # The expected target was reached.
++  li   a0, 0
++  ret
++
++.balign 256
++trap_handler:
++  # Any trap is an error in this test.
++  li   a0, 2
++
++  # Resume at the common return point.
++  la   t0, test_return
++  csrw mepc, t0
++  mret
++
++test_return:
++  ret
++
++.size run_xujt_m_mode_test, .-run_xujt_m_mode_test
++.option pop
+\ No newline at end of file
+diff --git a/examples/sw/simple_system/xujt_u_allowed_test/Makefile b/examples/sw/simple_system/xujt_u_allowed_test/Makefile
+new file mode 100644
+index 00000000..6bc1b14e
+--- /dev/null
++++ b/examples/sw/simple_system/xujt_u_allowed_test/Makefile
+@@ -0,0 +1,14 @@
++# Copyright lowRISC contributors.
++# Licensed under the Apache License, Version 2.0, see LICENSE for details.
++# SPDX-License-Identifier: Apache-2.0
++#
++# Generate a baremetal application
++
++# Name of the program $(PROGRAM).c will be added as a source file
++PROGRAM = xujt_u_allowed_test
++PROGRAM_DIR := $(shell dirname $(realpath $(lastword $(MAKEFILE_LIST))))
++# Any extra source files to include in the build. Use the upper case .S
++# extension for assembly files
++EXTRA_SRCS := xujt_u_allowed_test_asm.S
++
++include ${PROGRAM_DIR}/../common/common.mk
+diff --git a/examples/sw/simple_system/xujt_u_allowed_test/xujt_u_allowed_test.c b/examples/sw/simple_system/xujt_u_allowed_test/xujt_u_allowed_test.c
+new file mode 100644
+index 00000000..566a1508
+--- /dev/null
++++ b/examples/sw/simple_system/xujt_u_allowed_test/xujt_u_allowed_test.c
+@@ -0,0 +1,35 @@
++// Copyright lowRISC contributors.
++// Licensed under the Apache License, Version 2.0, see LICENSE for details.
++// SPDX-License-Identifier: Apache-2.0
++
++#include "simple_system_common.h"
++
++extern int run_xujt_u_allowed_test(void);
++
++int main(void) {
++  int result = run_xujt_u_allowed_test();
++
++  if (result == 0) {
++    puts("PASS: U-mode UJT works when mstateen0.C = 1\n");
++    return 0;
++  }
++
++  puts("FAIL: allowed U-mode UJT test failed\n");
++
++  switch (result) {
++    case 1:
++      puts("UJT did not reach the configured target\n");
++      break;
++    case 2:
++      puts("UJT unexpectedly generated an illegal-instruction exception\n");
++      break;
++    case 3:
++      puts("an unexpected exception cause was observed\n");
++      break;
++    default:
++      puts("unknown error\n");
++      break;
++  }
++
++  return result;
++}
+\ No newline at end of file
+diff --git a/examples/sw/simple_system/xujt_u_allowed_test/xujt_u_allowed_test_asm.S b/examples/sw/simple_system/xujt_u_allowed_test/xujt_u_allowed_test_asm.S
+new file mode 100644
+index 00000000..9d2ed595
+--- /dev/null
++++ b/examples/sw/simple_system/xujt_u_allowed_test/xujt_u_allowed_test_asm.S
+@@ -0,0 +1,98 @@
++// Copyright lowRISC contributors.
++// Licensed under the Apache License, Version 2.0, see LICENSE for details.
++// SPDX-License-Identifier: Apache-2.0
++
++.section .text
++.option push
++.option norvc
++
++.equ CSR_MSTATEEN0, 0x30c
++.equ CSR_UJT1,      0x801
++
++.equ MSTATUS_MIE,      0x0008
++.equ MSTATUS_MPP_MASK, 0x1800
++.equ MSTATUS_MPP_M,    0x1800
++
++.equ CAUSE_ILLEGAL_INSTRUCTION, 2
++.equ CAUSE_ECALL_FROM_U,         8
++
++.equ UJT1_ENCODING, 0x0010000b
++
++.align 2
++.global run_xujt_u_allowed_test
++.type run_xujt_u_allowed_test, @function
++
++run_xujt_u_allowed_test:
++  # Install the test trap handler.
++  la   t0, trap_handler
++  csrw mtvec, t0
++
++  # Disable interrupts during the test.
++  csrw mie, zero
++  li   t0, MSTATUS_MIE
++  csrc mstatus, t0
++
++  # Allow custom-state access from U-mode.
++  li   t0, 1
++  csrs CSR_MSTATEEN0, t0
++
++  # Configure the expected UJT target.
++  la   t0, allowed_target
++  csrw CSR_UJT1, t0
++
++  # Start U-mode at the UJT instruction.
++  la   t0, user_entry
++  csrw mepc, t0
++
++  # Set MPP to U-mode and enter U-mode.
++  li   t0, MSTATUS_MPP_MASK
++  csrc mstatus, t0
++  mret
++
++machine_return:
++  # a0 contains the test result.
++  ret
++
++.balign 256
++trap_handler:
++  # ECALL is the expected way to leave U-mode.
++  csrr t0, mcause
++
++  li   t1, CAUSE_ECALL_FROM_U
++  beq  t0, t1, return_to_machine
++
++  li   t1, CAUSE_ILLEGAL_INSTRUCTION
++  beq  t0, t1, illegal_instruction
++
++  # Any other trap is unexpected.
++  li   a0, 3
++  j    return_to_machine
++
++illegal_instruction:
++  # UJT was incorrectly blocked.
++  li   a0, 2
++
++return_to_machine:
++  # Executed from the handler, set M-mode
++  la   t0, machine_return
++  csrw mepc, t0
++
++  li   t0, MSTATUS_MPP_M
++  csrs mstatus, t0
++  mret
++
++user_entry:
++  # This UJT must reach allowed_target.
++  .word UJT1_ENCODING
++
++  # UJT was legal but did not jump.
++  li   a0, 1
++  ecall
++
++allowed_target:
++  # The expected target was reached.
++  li   a0, 0
++  ecall
++
++.size run_xujt_u_allowed_test, .-run_xujt_u_allowed_test
++.option pop
+\ No newline at end of file
+diff --git a/examples/sw/simple_system/xujt_u_denied_test/Makefile b/examples/sw/simple_system/xujt_u_denied_test/Makefile
+new file mode 100644
+index 00000000..10971bd1
+--- /dev/null
++++ b/examples/sw/simple_system/xujt_u_denied_test/Makefile
+@@ -0,0 +1,14 @@
++# Copyright lowRISC contributors.
++# Licensed under the Apache License, Version 2.0, see LICENSE for details.
++# SPDX-License-Identifier: Apache-2.0
++#
++# Generate a baremetal application
++
++# Name of the program $(PROGRAM).c will be added as a source file
++PROGRAM = xujt_u_denied_test
++PROGRAM_DIR := $(shell dirname $(realpath $(lastword $(MAKEFILE_LIST))))
++# Any extra source files to include in the build. Use the upper case .S
++# extension for assembly files
++EXTRA_SRCS := xujt_u_denied_test_asm.S
++
++include ${PROGRAM_DIR}/../common/common.mk
+diff --git a/examples/sw/simple_system/xujt_u_denied_test/xujt_u_denied_test.c b/examples/sw/simple_system/xujt_u_denied_test/xujt_u_denied_test.c
+new file mode 100644
+index 00000000..7d772158
+--- /dev/null
++++ b/examples/sw/simple_system/xujt_u_denied_test/xujt_u_denied_test.c
+@@ -0,0 +1,41 @@
++// Copyright lowRISC contributors.
++// Licensed under the Apache License, Version 2.0, see LICENSE for details.
++// SPDX-License-Identifier: Apache-2.0
++
++#include "simple_system_common.h"
++
++extern int run_xujt_u_denied_test(void);
++
++int main(void) {
++  int result = run_xujt_u_denied_test();
++
++  if (result == 0) {
++    puts("PASS: U-mode UJT is blocked when mstateen0.C = 0\n");
++    return 0;
++  }
++
++  puts("FAIL: denied U-mode UJT test failed\n");
++
++  switch (result) {
++    case 1:
++      puts("UJT fell through without generating an exception\n");
++      break;
++    case 2:
++      puts("the denied UJT reached its configured target\n");
++      break;
++    case 3:
++      puts("an unexpected exception cause was observed\n");
++      break;
++    case 4:
++      puts("mepc does not point to the expected UJT\n");
++      break;
++    case 5:
++      puts("mtval does not contain the expected UJT encoding\n");
++      break;
++    default:
++      puts("unknown error\n");
++      break;
++  }
++
++  return result;
++}
+\ No newline at end of file
+diff --git a/examples/sw/simple_system/xujt_u_denied_test/xujt_u_denied_test_asm.S b/examples/sw/simple_system/xujt_u_denied_test/xujt_u_denied_test_asm.S
+new file mode 100644
+index 00000000..901218c0
+--- /dev/null
++++ b/examples/sw/simple_system/xujt_u_denied_test/xujt_u_denied_test_asm.S
+@@ -0,0 +1,124 @@
++// Copyright lowRISC contributors.
++// Licensed under the Apache License, Version 2.0, see LICENSE for details.
++// SPDX-License-Identifier: Apache-2.0
++
++.section .text
++.option push
++.option norvc
++
++.equ CSR_MSTATEEN0, 0x30c
++.equ CSR_UJT1,      0x801
++
++.equ MSTATUS_MIE,      0x0008
++.equ MSTATUS_MPP_MASK, 0x1800
++.equ MSTATUS_MPP_M,    0x1800
++
++.equ CAUSE_ILLEGAL_INSTRUCTION, 2
++.equ CAUSE_ECALL_FROM_U,         8
++
++.equ UJT1_ENCODING, 0x0010000b
++
++.align 2
++.global run_xujt_u_denied_test
++.type run_xujt_u_denied_test, @function
++
++run_xujt_u_denied_test:
++  # Install the test trap handler.
++  la   t0, trap_handler
++  csrw mtvec, t0
++
++  # Disable interrupts during the test.
++  csrw mie, zero
++  li   t0, MSTATUS_MIE
++  csrc mstatus, t0
++
++  # Deny custom-state access from U-mode.
++  li   t0, 1
++  csrc CSR_MSTATEEN0, t0
++
++  # Configure a target that must not be reached.
++  la   t0, forbidden_target
++  csrw CSR_UJT1, t0
++
++  # Start U-mode at the UJT instruction.
++  la   t0, user_entry
++  csrw mepc, t0
++
++  # Set MPP to U-mode and enter U-mode.
++  li   t0, MSTATUS_MPP_MASK
++  csrc mstatus, t0
++  mret
++
++machine_return:
++  # a0 contains the test result.
++  ret
++
++.balign 256
++trap_handler:
++  # Distinguish the expected exception from ECALL.
++  csrr t0, mcause
++
++  li   t1, CAUSE_ILLEGAL_INSTRUCTION
++  beq  t0, t1, check_illegal_instruction
++
++  li   t1, CAUSE_ECALL_FROM_U
++  beq  t0, t1, return_to_machine
++
++  # Unexpected exception cause.
++  li   a0, 3
++  j    return_to_machine
++
++check_illegal_instruction:
++  # Check the faulting instruction address.
++  csrr t0, mepc
++  la   t1, user_ujt
++  bne  t0, t1, wrong_mepc
++
++  # Check the faulting instruction encoding.
++  csrr t0, mtval
++  li   t1, UJT1_ENCODING
++  bne  t0, t1, wrong_mtval
++
++  # Resume from a safe U-mode label.
++  la   t0, user_recovery
++  csrw mepc, t0
++  mret
++
++wrong_mepc:
++  li   a0, 4
++  j    return_to_machine
++
++wrong_mtval:
++  li   a0, 5
++  j    return_to_machine
++
++return_to_machine:
++  # Continue at machine_return in M-mode.
++  la   t0, machine_return
++  csrw mepc, t0
++
++  li   t0, MSTATUS_MPP_M
++  csrs mstatus, t0
++  mret
++
++user_entry:
++user_ujt:
++  # This UJT must raise an exception.
++  .word UJT1_ENCODING
++
++  # No exception and no jump.
++  li   a0, 1
++  ecall
++
++forbidden_target:
++  # The denied jump was incorrectly executed.
++  li   a0, 2
++  ecall
++
++user_recovery:
++  # The expected exception was handled.
++  li   a0, 0
++  ecall
++
++.size run_xujt_u_denied_test, .-run_xujt_u_denied_test
++.option pop
+\ No newline at end of file
+diff --git a/rtl/ibex_core.sv b/rtl/ibex_core.sv
+index de5b091a..42726e9d 100644
+--- a/rtl/ibex_core.sv
++++ b/rtl/ibex_core.sv
+@@ -247,6 +247,10 @@ module ibex_core import ibex_pkg::*; #(
+   logic [31:0] ujt_target;
+   logic [31:0] jump_target;
+ 
++  // Xujt Smstateen permission path.
++  logic        ujt_state_access;
++  logic        illegal_ujt_access_id;
++
+   // Core busy signals
+   logic        ctrl_busy;
+   logic        if_busy;
+@@ -595,6 +599,7 @@ module ibex_core import ibex_pkg::*; #(
+     
+     .ujt_target_sel_o(ujt_target_sel),
+     .ujt_index_o     (ujt_index),
++    .ujt_state_access_o(ujt_state_access),
+ 
+     // IF and ID control signals
+     .instr_first_cycle_id_o(instr_first_cycle_id),
+@@ -656,6 +661,7 @@ module ibex_core import ibex_pkg::*; #(
+     .priv_mode_i          (priv_mode_id),
+     .csr_mstatus_tw_i     (csr_mstatus_tw),
+     .illegal_csr_insn_i   (illegal_csr_insn_id),
++    .illegal_ujt_access_i(illegal_ujt_access_id),
+     .data_ind_timing_i    (data_ind_timing),
+ 
+     // LSU
+@@ -1111,6 +1117,9 @@ module ibex_core import ibex_pkg::*; #(
+     // Xujt implicit read interface
+     .ujt_index_i (ujt_index),
+     .ujt_target_o(ujt_target),
++    // Xujt Smstateen permission interface.
++    .ujt_state_access_i  (ujt_state_access),
++    .illegal_ujt_access_o(illegal_ujt_access_id),
+ 
+     // Interrupt related control signals
+     .irq_software_i   (irq_software_i),
+diff --git a/rtl/ibex_cs_registers.sv b/rtl/ibex_cs_registers.sv
+index 1476afca..70e6ab13 100644
+--- a/rtl/ibex_cs_registers.sv
++++ b/rtl/ibex_cs_registers.sv
+@@ -59,6 +59,11 @@ module ibex_cs_registers import ibex_pkg::*; #(
+   input  logic [1:0]           ujt_index_i,
+   output logic [31:0]          ujt_target_o,
+ 
++  // Xujt custom-state permission check.
++  // ujt_state_access_i reports an implicit read caused by the UJT instruction.
++  input  logic                 ujt_state_access_i,
++  output logic                 illegal_ujt_access_o,
++
+   // interrupts
+   input  logic                 irq_software_i,
+   input  logic                 irq_timer_i,
+@@ -248,6 +253,15 @@ module ibex_cs_registers import ibex_pkg::*; #(
+   logic [31:0] ujt_q [4];
+   logic [3:0]  ujt_en;
+ 
++  // Minimal Smstateen state.
++  logic mstateen0_c_q;
++  logic mstateen0_c_en;
++
++  // Xujt access-control signals.
++  logic ujt_csr_selected;
++  logic custom_state_disabled;
++  logic illegal_ujt_csr_access;
++
+   // CSRs for recoverable NMIs
+   // NOTE: these CSRS are nonstandard, see https://github.com/riscv/riscv-isa-manual/issues/261
+   status_stk_t mstack_q, mstack_d;
+@@ -332,7 +346,25 @@ module ibex_cs_registers import ibex_pkg::*; #(
+   assign illegal_csr_priv   = (csr_addr[9:8] > {priv_lvl_q});
+   assign illegal_csr_write  = (csr_addr[11:10] == 2'b11) && csr_wr;
+   assign illegal_csr_insn_o = csr_access_i & (illegal_csr | illegal_csr_write | illegal_csr_priv |
+-                                              illegal_csr_dbg);
++                                              illegal_csr_dbg | illegal_ujt_csr_access);
++
++  assign custom_state_disabled =
++      (priv_lvl_q != PRIV_LVL_M) &&
++      !mstateen0_c_q;
++
++  assign ujt_csr_selected =
++      csr_addr inside {
++        CSR_UJT0,
++        CSR_UJT1,
++        CSR_UJT2,
++        CSR_UJT3
++      };
++
++  // Explicit access through a CSR instruction.
++  assign illegal_ujt_csr_access = csr_access_i && ujt_csr_selected && custom_state_disabled;
++
++  // Implicit access caused by the UJT instruction.
++  assign illegal_ujt_access_o = ujt_state_access_i && custom_state_disabled;
+ 
+   // mip CSR is purely combinational - must be able to re-enable the clock upon WFI
+   assign mip.irq_software = irq_software_i;
+@@ -368,6 +400,19 @@ module ibex_cs_registers import ibex_pkg::*; #(
+         csr_rdata_int[CSR_MSTATUS_TW_BIT]                               = mstatus_q.tw;
+       end
+ 
++      // Machine State Enable 0.
++      // Only the custom-state C field is implemented.
++      CSR_MSTATEEN0: begin
++        csr_rdata_int = '0;
++        csr_rdata_int[CSR_MSTATEEN0_C_BIT] = mstateen0_c_q;
++      end
++
++      // Upper half of mstateen0 on RV32.
++      // No upper-half fields are implemented.
++      CSR_MSTATEEN0H: begin
++        csr_rdata_int = '0;
++      end
++
+       // mstatush: All zeros for Ibex (fixed little endian and all other bits reserved)
+       CSR_MSTATUSH: csr_rdata_int = '0;
+ 
+@@ -640,6 +685,8 @@ module ibex_cs_registers import ibex_pkg::*; #(
+ 
+     ujt_en = '0;
+ 
++    mstateen0_c_en = 1'b0;
++
+     mstack_en      = 1'b0;
+     mstack_d.mpie  = mstatus_q.mpie;
+     mstack_d.mpp   = mstatus_q.mpp;
+@@ -680,6 +727,10 @@ module ibex_cs_registers import ibex_pkg::*; #(
+         CSR_UJT2: ujt_en[2] = 1'b1;
+         CSR_UJT3: ujt_en[3] = 1'b1;
+ 
++        // Machine State Enable 0.
++        // Only bit C is writable.
++        CSR_MSTATEEN0: mstateen0_c_en = 1'b1;
++
+         // interrupt enable
+         CSR_MIE: mie_en = 1'b1;
+ 
+@@ -985,6 +1036,20 @@ module ibex_cs_registers import ibex_pkg::*; #(
+     .rd_error_o()
+   );
+ 
++  // Machine State Enable 0 - C   
++  ibex_csr #(
++    .Width      (1),
++    .ShadowCopy (1'b0),
++    .ResetValue ('0)
++  ) u_mstateen0_c_csr (
++    .clk_i      (clk_i),
++    .rst_ni     (rst_ni),
++    .wr_data_i  (csr_wdata_int[CSR_MSTATEEN0_C_BIT]),
++    .wr_en_i    (mstateen0_c_en),
++    .rd_data_o  (mstateen0_c_q),
++    .rd_error_o ()
++  );
++
+   // Xujt custom user-level jump target CSRs
+   for (genvar i = 0; i < 4; i++) begin : g_ujt_csrs
+     ibex_csr #(
+diff --git a/rtl/ibex_id_stage.sv b/rtl/ibex_id_stage.sv
+index af748544..3a1bb4e3 100644
+--- a/rtl/ibex_id_stage.sv
++++ b/rtl/ibex_id_stage.sv
+@@ -50,8 +50,9 @@ module ibex_id_stage #(
+ 
+   // Jumps and branches
+   input  logic                      branch_decision_i,
+-  output logic       ujt_target_sel_o,
+-  output logic [1:0] ujt_index_o,
++  output logic                      ujt_target_sel_o,
++  output logic [1:0]                ujt_index_o,
++  output logic                      ujt_state_access_o,
+ 
+   // IF and ID stage signals
+   output logic                      pc_set_o,
+@@ -110,6 +111,7 @@ module ibex_id_stage #(
+   input  ibex_pkg::priv_lvl_e       priv_mode_i,
+   input  logic                      csr_mstatus_tw_i,
+   input  logic                      illegal_csr_insn_i,
++  input  logic                      illegal_ujt_access_i,
+   input  logic                      data_ind_timing_i,
+ 
+   // Interface to load store unit
+@@ -220,6 +222,7 @@ module ibex_id_stage #(
+   logic        jump_set, jump_set_raw;
+   logic        ujt_insn_dec;
+   logic [1:0]  ujt_index_dec;
++  logic        ujt_insn_legal;
+ 
+   logic        instr_first_cycle;
+   logic        instr_executing_spec;
+@@ -548,7 +551,8 @@ module ibex_id_stage #(
+                               (mret_insn_dec | (csr_mstatus_tw_i & wfi_insn_dec));
+ 
+   assign illegal_insn_o = instr_valid_i &
+-      (illegal_insn_dec | illegal_csr_insn_i | illegal_dret_insn | illegal_umode_insn);
++      (illegal_insn_dec | illegal_csr_insn_i | illegal_dret_insn | illegal_umode_insn |
++       illegal_ujt_access_i);
+ 
+   assign mem_resp_intg_err = lsu_load_resp_intg_err_i | lsu_store_resp_intg_err_i;
+ 
+@@ -727,7 +731,16 @@ module ibex_id_stage #(
+   // needless extra IF flushes and fetches.
+   assign jump_set        = jump_set_raw        & ~branch_jump_set_done_q;
+   assign branch_set      = branch_set_raw      & ~branch_jump_set_done_q;
+-  assign ujt_target_sel_o = instr_valid_i & ujt_insn_dec;
++  //assign ujt_target_sel_o = instr_valid_i & ujt_insn_dec;
++
++  //the current valid instruction implicitly reads Xujt state.
++  assign ujt_state_access_o = instr_valid_i && ujt_insn_dec;
++
++  // Permission-qualified UJT request.
++  assign ujt_insn_legal = ujt_insn_dec && !illegal_ujt_access_i;
++
++  // Select the custom target only for an authorized instruction.
++  assign ujt_target_sel_o = instr_valid_i && ujt_insn_legal;
+   assign ujt_index_o      = ujt_index_dec;
+ 
+   // Branch condition is calculated in the first cycle and flopped for use in the second cycle
+@@ -846,7 +859,7 @@ module ibex_id_stage #(
+               // The target is already available from the custom CSR block.
+               // No ALU operation, RF write or multicycle state is required.
+               id_fsm_d     = FIRST_CYCLE;
+-              jump_set_raw = jump_set_dec;
++              jump_set_raw = jump_set_dec & ujt_insn_legal;
+             end
+             jump_in_dec: begin
+               // uncond branch operation
+diff --git a/rtl/ibex_pkg.sv b/rtl/ibex_pkg.sv
+index 9e5a7802..c086c76b 100644
+--- a/rtl/ibex_pkg.sv
++++ b/rtl/ibex_pkg.sv
+@@ -681,7 +681,11 @@ package ibex_pkg;
+     CSR_UJT0           = 12'h800,
+     CSR_UJT1           = 12'h801,
+     CSR_UJT2           = 12'h802,
+-    CSR_UJT3           = 12'h803
++    CSR_UJT3           = 12'h803,
++    // Machine State Enable CSRs.
++    // Minimal Smstateen subset: only mstateen0.C is implemented.
++    CSR_MSTATEEN0      = 12'h30C,
++    CSR_MSTATEEN0H     = 12'h31C
+   } csr_num_e;
+ 
+   // CSR pmp-related offsets
+@@ -711,6 +715,8 @@ package ibex_pkg;
+   parameter int unsigned CSR_MSECCFG_MMWP_BIT = 1;
+   parameter int unsigned CSR_MSECCFG_RLB_BIT  = 2;
+ 
++  parameter int unsigned CSR_MSTATEEN0_C_BIT = 0;
++
+   // Architecture ID
+   // Top bit is unset to indicate an open source project. The lower bits are an ID allocated by the
+   // RISC-V Foundation. Note this is allocated specifically to Ibex, should significant changes be
+-- 
+2.43.0
+
